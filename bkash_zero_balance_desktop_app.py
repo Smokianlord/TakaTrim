@@ -37,6 +37,24 @@ METHOD_BANK = "bank"
 ROUND_NORMAL = "round"
 ROUND_CUT_DOWN = "down"
 
+# (key, name, fee %) as listed on bkash.com in December 2026. Each rate can be changed in the app.
+DEFAULT_BANK = "other"
+BANKS = [
+    ("other", "Other bank", "1.10"),
+    ("ab", "AB Bank", "1.10"),
+    ("agrani", "Agrani Bank", "1.00"),
+    ("brac", "BRAC Bank", "1.10"),
+    ("city", "City Bank", "1.10"),
+    ("dhaka", "Dhaka Bank", "1.10"),
+    ("eastern", "Eastern Bank", "1.10"),
+    ("ific", "IFIC Bank", "1.10"),
+    ("mutual_trust", "Mutual Trust Bank", "1.10"),
+    ("pubali", "Pubali Bank", "1.10"),
+    ("sonali", "Sonali Bank", "1.00"),
+    ("southeast", "Southeast Bank", "1.10"),
+    ("visa", "Visa debit card", "1.25"),
+]
+
 VALID_METHODS = {METHOD_NPSB, METHOD_BANK}
 VALID_ROUNDING_MODES = {ROUND_NORMAL, ROUND_CUT_DOWN}
 
@@ -100,8 +118,8 @@ def calculate_fee(
     amount,
     method,
     npsb_per_1000="8.50",
-    bank_percent="1.25",
-    min_fee="10.00",
+    bank_percent="1.10",
+    min_fee="0",
     rounding_mode=ROUND_NORMAL,
 ):
     """Calculate bKash fee for a transfer amount."""
@@ -126,8 +144,8 @@ def find_transfer_amount(
     balance,
     method,
     npsb_per_1000="8.50",
-    bank_percent="1.25",
-    min_fee="10.00",
+    bank_percent="1.10",
+    min_fee="0",
     rounding_mode=ROUND_NORMAL,
 ):
     """
@@ -195,6 +213,42 @@ def find_transfer_amount(
     }
 
 
+def default_profile(key):
+    """Starting fee settings for "npsb" or a bank key from BANKS."""
+    rates = {bank_key: rate for bank_key, _name, rate in BANKS}
+    return {"rate": rates.get(key, "8.50"), "min_fee": "0", "rounding": ROUND_NORMAL}
+
+
+def plain_rate(value):
+    """Format a rate with at least 2 decimals and no trailing zeros after that."""
+    text = f"{value.normalize():f}"
+    decimals = len(text.partition(".")[2])
+    return f"{value:.2f}" if decimals < 2 else text
+
+
+def learn_fee_rate(amount, fee, preferred_rounding=ROUND_NORMAL):
+    """
+    Work out (fee percent, rounding mode) from one real bKash transfer.
+
+    The shown fee is already rounded, so many rates fit it. Real rates are tidy
+    numbers, so take the tidiest one that reproduces the fee exactly.
+    """
+    amount, fee = money(amount), money(fee)
+    if amount <= 0 or fee <= 0:
+        raise CalculatorError("Enter the amount and the fee, both above 0.")
+    raw = fee / amount * 100
+    if raw > 5:
+        raise CalculatorError("That fee is over 5% of the amount. Check both numbers.")
+
+    other = ROUND_CUT_DOWN if preferred_rounding == ROUND_NORMAL else ROUND_NORMAL
+    for step in (Decimal("0.05"), Decimal("0.01"), Decimal("0.005"), Decimal("0.001")):
+        percent = (raw / step).quantize(Decimal(1), rounding=ROUND_HALF_UP) * step
+        for mode in (preferred_rounding, other):
+            if round_fee(amount * percent / 100, mode) == fee:
+                return percent, mode
+    return raw.quantize(Decimal("0.000001")), preferred_rounding
+
+
 def format_result(result):
     status = "Exact zero match found" if result["exact"] else "Closest safe amount found"
     return (
@@ -226,8 +280,8 @@ Options:
   --balance AMOUNT       Current bKash balance, example: 940.39
   --method METHOD        npsb or bank. Default: npsb
   --npsb-fee AMOUNT      NPSB fee per 1000 Tk. Default: 8.50
-  --bank-percent PCT     Bank transfer fee percentage. Default: 1.25
-  --min-fee AMOUNT       Bank transfer minimum fee. Default: 10.00
+  --bank-percent PCT     Bank transfer fee percentage. Default: 1.10
+  --min-fee AMOUNT       Bank transfer minimum fee. Default: 0
   --rounding MODE        round or down. Default: round
   --help                 Show this help
   --test                 Run tests
@@ -251,8 +305,8 @@ def parse_cli_args(argv):
         "balance": None,
         "method": METHOD_NPSB,
         "npsb_fee": "8.50",
-        "bank_percent": "1.25",
-        "min_fee": "10.00",
+        "bank_percent": "1.10",
+        "min_fee": "0",
         "rounding": ROUND_NORMAL,
         "gui": False,
     }
@@ -319,25 +373,25 @@ def run_cli(args):
     return result
 
 
-def run_gui_app():
+def run_gui_app(show=True):
     """Run the real desktop GUI. PySide6 is imported lazily for test/CLI safety."""
     try:
-        from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer
-        from PySide6.QtCore import QPointF
-        from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+        from PySide6.QtCore import QPointF, QSettings, Qt, QTimer
+        from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap
         from PySide6.QtWidgets import (
             QApplication,
+            QBoxLayout,
+            QButtonGroup,
             QComboBox,
+            QDialog,
             QFrame,
-            QGraphicsOpacityEffect,
             QHBoxLayout,
             QLabel,
             QLineEdit,
             QMainWindow,
-            QMessageBox,
             QPushButton,
+            QScrollArea,
             QSizePolicy,
-            QSpacerItem,
             QVBoxLayout,
             QWidget,
         )
@@ -346,583 +400,526 @@ def run_gui_app():
             "PySide6 is not installed. Install it with:\n"
             "  py -m pip install PySide6\n\n"
             "Then build the EXE with:\n"
-            "  py -m PyInstaller --onefile --noconsole --name TakaTrim bkash_zero_balance_desktop_app.py",
+            "  .\\build_exe.ps1",
             file=sys.stderr,
         )
         return 1
 
-    class StatCard(QFrame):
-        def __init__(self, label, value="0.00 Tk", accent=False):
-            super().__init__()
-            self.setObjectName("AccentStatCard" if accent else "StatCard")
-            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            layout = QVBoxLayout(self)
-            layout.setContentsMargins(16, 16, 16, 16)
-            layout.setSpacing(6)
-            self.setMinimumHeight(92)
+    # The result card stays plum in both themes, so its colours are not listed here.
+    LIGHT = {
+        "bg": "#f7f3f5", "panel": "#ffffff", "field": "#ffffff", "track": "#f0e9ec",
+        "line": "#d9ced3", "text": "#23131b", "muted": "#6f5c65",
+        "pink": "#d01065", "pink_hover": "#ad0b53", "tint": "#fdeaf2", "quiet": "#f0e9ec", "error": "#b42318",
+    }
+    DARK = {
+        "bg": "#170f13", "panel": "#231920", "field": "#2c2028", "track": "#170f13",
+        "line": "#4b3a43", "text": "#f7edf1", "muted": "#b9a5ae",
+        "pink": "#ff6fa8", "pink_hover": "#ff94bf", "tint": "#43202f", "quiet": "#36282f", "error": "#ff9b8f",
+    }
 
-            self.label = QLabel(label)
-            self.label.setObjectName("StatLabel")
-            self.value = QLabel(value)
-            self.value.setObjectName("AccentStatValue" if accent else "StatValue")
-            self.value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    def is_dark(scheme=None):
+        try:
+            return (scheme or QGuiApplication.styleHints().colorScheme()) == Qt.ColorScheme.Dark
+        except AttributeError:  # Qt < 6.5
+            return False
 
-            layout.addWidget(self.label)
-            layout.addWidget(self.value)
+    def make_palette(c):
+        # Explicit colours: otherwise Windows dark mode can hide typed text.
+        palette = QPalette()
+        for role, name in (
+            (QPalette.Window, "bg"), (QPalette.Base, "field"), (QPalette.Button, "panel"),
+            (QPalette.WindowText, "text"), (QPalette.Text, "text"), (QPalette.ButtonText, "text"),
+            (QPalette.PlaceholderText, "muted"), (QPalette.Highlight, "pink"),
+        ):
+            palette.setColor(role, QColor(c[name]))
+        palette.setColor(QPalette.HighlightedText, QColor(c["panel"]))
+        return palette
 
-        def set_value(self, value):
-            self.value.setText(value)
+    def chevron(color):
+        # Styling QComboBox removes Qt's native arrow, so draw one and use it.
+        pixmap = QPixmap(28, 18)
+        pixmap.setDevicePixelRatio(2.0)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(color), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline([QPointF(2.5, 2.5), QPointF(7.0, 6.5), QPointF(11.5, 2.5)])
+        painter.end()
+        path = os.path.join(tempfile.gettempdir(), f"takatrim_arrow_{color.lstrip('#')}.png")
+        pixmap.save(path, "PNG")
+        return path.replace("\\", "/")
 
-    class MainWindow(QMainWindow):
+    def make_style(c):
+        return """
+            QMainWindow, QDialog, QWidget#Page, QScrollArea { background: %(bg)s; border: none; }
+            QWidget { font-family: "Segoe UI", Arial, sans-serif; color: %(text)s; font-size: 14px; }
+            QLabel { background: transparent; }
+            QLabel#AppName { font-size: 20px; font-weight: 700; }
+            QLabel#DialogTitle { font-size: 20px; font-weight: 700; }
+            QLabel#Label { font-weight: 600; }
+            QLabel#Muted { color: %(muted)s; font-size: 13px; }
+            QLabel#Error { color: %(error)s; font-size: 13px; font-weight: 600; }
+            QFrame#Panel { background: %(panel)s; border-radius: 18px; }
+
+            QLineEdit, QComboBox {
+                background: %(field)s; border: 1px solid %(line)s; border-radius: 10px;
+                padding: 0 12px; min-height: 42px; font-size: 15px;
+                selection-background-color: %(pink)s; selection-color: %(panel)s;
+            }
+            QLineEdit:focus, QComboBox:focus { border: 2px solid %(pink)s; padding: 0 11px; }
+            QLineEdit#Balance { font-size: 32px; font-weight: 600; min-height: 68px; max-height: 68px; border-radius: 14px; }
+            QComboBox::drop-down { border: 0; width: 36px; }
+            QComboBox::down-arrow { image: url("%(arrow)s"); width: 14px; height: 9px; }
+            QComboBox QAbstractItemView {
+                background: %(panel)s; color: %(text)s; border: 1px solid %(line)s; outline: 0;
+                selection-background-color: %(tint)s; selection-color: %(pink)s;
+            }
+
+            QFrame#Track { background: %(track)s; border-radius: 12px; }
+            QPushButton {
+                border: 2px solid transparent; border-radius: 10px; min-height: 38px;
+                padding: 0 14px; font-weight: 600; background: transparent;
+            }
+            QPushButton:focus { border-color: %(pink)s; }
+            QPushButton#Segment { color: %(muted)s; }
+            QPushButton#Segment:hover { color: %(text)s; }
+            QPushButton#Segment:checked { background: %(panel)s; color: %(pink)s; }
+            QPushButton#Quiet { background: %(quiet)s; }
+            QPushButton#Quiet:hover { color: %(pink)s; }
+            QPushButton#Primary { background: %(pink)s; color: %(panel)s; }
+            QPushButton#Primary:hover { background: %(pink_hover)s; }
+
+            QFrame#Result { background: #3b1027; border-radius: 18px; }
+            QFrame#Result QLabel { color: #efcfdd; }
+            QFrame#Result QLabel#Value { color: #ffffff; font-size: 15px; font-weight: 600; }
+            QFrame#Result QLabel#Status { color: #efcfdd; font-size: 13px; }
+            QFrame#Result QLabel#Left { color: #ffffff; font-size: 17px; font-weight: 700; }
+            QFrame#Result QLabel#Left[state="zero"] { color: #7ce3ae; }
+            QFrame#Result QLabel#Left[state="some"] { color: #ffd08a; }
+            QFrame#Rule { background: #66304a; max-height: 1px; min-height: 1px; border: none; }
+            QPushButton#Copy { background: #ffffff; color: #ad0b53; min-height: 46px; font-size: 15px; }
+            QPushButton#Copy:hover { background: #fdeaf2; }
+            QPushButton#Copy:disabled { background: #55253c; color: #b98ca0; }
+            QPushButton#Copy:focus { border-color: #ff6fa8; }
+            QPushButton#Link { color: #ffffff; text-decoration: underline; font-weight: 400; padding: 0; }
+            QPushButton#Link:focus { border-color: #ffffff; }
+
+            QScrollBar:vertical { background: transparent; width: 10px; }
+            QScrollBar::handle:vertical { background: %(line)s; border-radius: 5px; min-height: 30px; }
+            QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+        """ % {**c, "arrow": chevron(c["muted"])}
+
+    def label(text, name="Label", wrap=False):
+        widget = QLabel(text)
+        widget.setObjectName(name)
+        widget.setWordWrap(wrap)
+        return widget
+
+    def button(text, name, on_click):
+        widget = QPushButton(text)
+        widget.setObjectName(name)
+        widget.setCursor(Qt.PointingHandCursor)
+        widget.clicked.connect(on_click)
+        return widget
+
+    class Profiles:
+        """Fee profiles remembered between runs, one for NPSB and one per bank."""
+
         def __init__(self):
-            super().__init__()
-            self.setWindowTitle("TakaTrim")
-            self.setMinimumSize(980, 760)
-            self.resize(1080, 820)
-            icon_path = resource_path("app_icon.ico")
-            if os.path.exists(icon_path):
-                self.setWindowIcon(QIcon(icon_path))
+            self.store = QSettings("TakaTrim", "TakaTrim")
 
-            root = QWidget()
-            root.setObjectName("Root")
-            self.setCentralWidget(root)
-            page = QVBoxLayout(root)
-            page.setContentsMargins(24, 24, 24, 24)
-            page.setSpacing(18)
+        def get(self, key):
+            profile = default_profile(key)
+            for name in profile:
+                profile[name] = str(self.store.value(f"fees/{key}/{name}", profile[name]))
+            try:
+                calculate_fee("1", METHOD_NPSB, npsb_per_1000=profile["rate"], rounding_mode=profile["rounding"])
+                fee_setting(profile["min_fee"], "Minimum fee")
+            except CalculatorError:  # a damaged setting must not lock the app
+                return default_profile(key)
+            return profile
 
-            self.build_header(page)
-            self.build_main_content(page)
-            self.apply_styles()
+        def save(self, key, profile):
+            for name, value in profile.items():
+                self.store.setValue(f"fees/{key}/{name}", value)
 
-            self.last_transfer = None
-            self.copy_button.setEnabled(False)
-            for combo in (self.method_input, self.rounding_input):
-                combo.setCursor(Qt.PointingHandCursor)
-            self.build_copy_toast()
-            self.balance_input.setFocus()
+    class FeeDialog(QDialog):
+        """Edit one fee profile, or work the rate out from a fee bKash showed."""
 
-        def build_copy_toast(self):
-            # Small floating "Copied" bubble shown above the Copy button for ~1.5 s.
-            self.copy_toast = QLabel(self)
-            self.copy_toast.setObjectName("CopyToast")
-            self.copy_toast.setAlignment(Qt.AlignCenter)
-            self.copy_toast.setAttribute(Qt.WA_TransparentForMouseEvents)
-            self.copy_toast.hide()
-            self.toast_opacity = QGraphicsOpacityEffect(self.copy_toast)
-            self.copy_toast.setGraphicsEffect(self.toast_opacity)
-            self.toast_fade = QPropertyAnimation(self.toast_opacity, b"opacity", self)
-            self.toast_fade.setDuration(350)
-            self.toast_fade.setEasingCurve(QEasingCurve.OutCubic)
-            self.toast_fade.finished.connect(self.on_toast_fade_finished)
-            self.toast_timer = QTimer(self)
-            self.toast_timer.setSingleShot(True)
-            self.toast_timer.timeout.connect(self.fade_out_toast)
+        def __init__(self, parent, key, title, profile, amount):
+            super().__init__(parent)
+            self.key = key
+            self.profile = profile
+            self.is_npsb = key == METHOD_NPSB
+            self.setWindowTitle("Fee settings")
+            self.setMinimumWidth(340)
+            self.resize(420, 0)
+            page = QVBoxLayout(self)
+            page.setContentsMargins(24, 22, 24, 22)
+            page.setSpacing(8)
+            page.addWidget(label(f"Fee for {title}", "DialogTitle", wrap=True))
+            page.addWidget(label(
+                "Copy the amount and the fee from the bKash confirm screen, and TakaTrim works out the rate.",
+                "Muted", wrap=True,
+            ))
 
-        def show_copy_toast(self, text):
-            self.toast_timer.stop()
-            self.toast_fade.stop()
-            self.copy_toast.setText(text)
-            self.copy_toast.adjustSize()
-            self.copy_toast.resize(self.copy_toast.width() + 28, 36)
-            button_top_center = self.copy_button.mapTo(self, QPoint(self.copy_button.width() // 2, 0))
-            x = button_top_center.x() - self.copy_toast.width() // 2
-            x = max(8, min(x, self.width() - self.copy_toast.width() - 8))
-            self.copy_toast.move(x, button_top_center.y() - self.copy_toast.height() - 8)
-            self.toast_opacity.setOpacity(1.0)
-            self.copy_toast.show()
-            self.copy_toast.raise_()
-            self.toast_timer.start(1500)
+            page.addSpacing(6)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            self.amount_input = self.field(row, "Amount to send", amount)
+            self.fee_input = self.field(row, "Fee bKash shows", "")
+            page.addLayout(row)
+            self.learn_button = button("Work out the rate", "Quiet", self.learn)
+            page.addWidget(self.learn_button)
+            self.message = label("", "Muted", wrap=True)
+            self.message.hide()
+            page.addWidget(self.message)
 
-        def fade_out_toast(self):
-            self.toast_fade.setStartValue(1.0)
-            self.toast_fade.setEndValue(0.0)
-            self.toast_fade.start()
-
-        def on_toast_fade_finished(self):
-            if self.toast_opacity.opacity() <= 0.01:
-                self.copy_toast.hide()
-
-        def build_header(self, page):
-            header = QFrame()
-            header.setObjectName("Hero")
-            hero = QHBoxLayout(header)
-            hero.setContentsMargins(28, 24, 28, 24)
-            hero.setSpacing(18)
-
-            mark = QLabel("৳")
-            mark.setObjectName("LogoMark")
-            mark.setAlignment(Qt.AlignCenter)
-            mark.setFixedSize(64, 64)
-            hero.addWidget(mark)
-
-            title_box = QVBoxLayout()
-            title_box.setSpacing(5)
-
-            title = QLabel("TakaTrim")
-            title.setObjectName("HeroTitle")
-            title_box.addWidget(title)
-
-            subtitle = QLabel("Calculate the exact transfer amount before sending money to your bank.")
-            subtitle.setObjectName("HeroSubtitle")
-            title_box.addWidget(subtitle)
-
-            hero.addLayout(title_box)
-            hero.addItem(QSpacerItem(20, 20, QSizePolicy.Expanding, QSizePolicy.Minimum))
-
-            badge = QLabel("OFFLINE APP")
-            badge.setObjectName("Badge")
-            badge.setAlignment(Qt.AlignCenter)
-            badge.setFixedHeight(34)
-            hero.addWidget(badge)
-
-            page.addWidget(header)
-
-        def build_main_content(self, page):
-            body = QHBoxLayout()
-            body.setSpacing(18)
-            page.addLayout(body)
-
-            left = QFrame()
-            left.setObjectName("Panel")
-            left_layout = QVBoxLayout(left)
-            left_layout.setContentsMargins(22, 22, 22, 22)
-            left_layout.setSpacing(14)
-            body.addWidget(left, 5)
-
-            section_title = QLabel("Transfer details")
-            section_title.setObjectName("SectionTitle")
-            left_layout.addWidget(section_title)
-
-            self.balance_input = QLineEdit()
-            self.balance_input.setPlaceholderText("Example: 940.39")
-            self.balance_input.returnPressed.connect(self.calculate)
-            self.balance_input.setClearButtonEnabled(True)
-            self.add_field(left_layout, "Current bKash balance", self.balance_input, "Enter your full available balance")
-
-            self.method_input = QComboBox()
-            self.method_input.addItem("NPSB (bKash to Bank)", METHOD_NPSB)
-            self.method_input.addItem("Bank Transfer (bKash to Bank)", METHOD_BANK)
-            self.add_field(left_layout, "Transfer type", self.method_input, "Choose the transfer option you are using in bKash")
-
-            settings = QFrame()
-            settings.setObjectName("InnerPanel")
-            settings.setMinimumHeight(0)
-            settings.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            settings_layout = QVBoxLayout(settings)
-            settings_layout.setContentsMargins(16, 16, 16, 16)
-            settings_layout.setSpacing(10)
-            settings_layout.setSizeConstraint(QVBoxLayout.SetFixedSize)
-            left_layout.addWidget(settings)
-
-            settings_title = QLabel("Fee settings")
-            settings_title.setObjectName("SmallTitle")
-            settings_layout.addWidget(settings_title)
-
-            self.npsb_fee_input = QLineEdit("8.50")
-            self.bank_percent_input = QLineEdit("1.25")
-            self.min_fee_input = QLineEdit("10.00")
-
+            page.addSpacing(12)
+            self.rate_input = self.field(
+                page, "Fee per 1,000 Tk" if self.is_npsb else "Fee rate (%)", profile["rate"]
+            )
+            page.addSpacing(6)
+            self.min_input = self.field(page, "Minimum fee in Tk (0 if none)", profile["min_fee"])
+            self.min_input.setVisible(not self.is_npsb)
+            self.min_input.caption.setVisible(not self.is_npsb)
+            page.addSpacing(6)
+            page.addWidget(label("Fee rounding"))
             self.rounding_input = QComboBox()
             self.rounding_input.addItem("Round normally", ROUND_NORMAL)
             self.rounding_input.addItem("Cut extra decimals", ROUND_CUT_DOWN)
+            page.addWidget(self.rounding_input)
+            self.fill(profile)
 
-            self.add_compact_field(settings_layout, "NPSB fee per 1000 Tk", self.npsb_fee_input)
-            self.add_compact_field(settings_layout, "Fee rounding", self.rounding_input)
-            self.add_compact_field(settings_layout, "Bank transfer fee %", self.bank_percent_input)
-            self.add_compact_field(settings_layout, "Bank transfer minimum fee", self.min_fee_input)
+            page.addSpacing(12)
+            actions = QHBoxLayout()
+            actions.addWidget(button("Reset", "Quiet", lambda: self.fill(default_profile(key))))
+            actions.addStretch()
+            actions.addWidget(button("Cancel", "Quiet", self.reject))
+            self.save_button = button("Save fee", "Primary", self.save)
+            self.save_button.setDefault(True)
+            actions.addWidget(self.save_button)
+            page.addLayout(actions)
+            self.fee_input.returnPressed.connect(self.learn)
+            for widget in self.findChildren(QPushButton):
+                widget.setAutoDefault(False)
 
+        def field(self, layout, caption, value):
+            box = QVBoxLayout()
+            box.setSpacing(6)
+            widget = QLineEdit(value)
+            widget.caption = label(caption)
+            widget.caption.setBuddy(widget)
+            box.addWidget(widget.caption)
+            box.addWidget(widget)
+            layout.addLayout(box)
+            return widget
 
-            left_layout.addSpacing(18)
+        def fill(self, profile):
+            self.rate_input.setText(profile["rate"])
+            self.min_input.setText(profile["min_fee"])
+            self.rounding_input.setCurrentIndex(self.rounding_input.findData(profile["rounding"]))
 
-            button_row = QHBoxLayout()
-            button_row.setSpacing(12)
-            self.calculate_button = QPushButton("Calculate amount")
-            self.calculate_button.setObjectName("PrimaryButton")
-            self.calculate_button.clicked.connect(self.calculate)
-            self.copy_button = QPushButton("Copy amount")
-            self.copy_button.setObjectName("SecondaryButton")
-            self.copy_button.clicked.connect(self.copy_amount)
-            button_row.addWidget(self.calculate_button, 2)
-            button_row.addWidget(self.copy_button, 1)
-            button_container = QFrame()
-            button_container.setObjectName("ButtonBar")
-            button_container_layout = QVBoxLayout(button_container)
-            button_container_layout.setContentsMargins(0, 0, 0, 0)
-            button_container_layout.addLayout(button_row)
-            left_layout.addWidget(button_container)
+        def say(self, text, error=False):
+            self.message.setObjectName("Error" if error else "Muted")
+            self.message.style().unpolish(self.message)
+            self.message.style().polish(self.message)
+            self.message.setText(text)
+            self.message.show()
 
-            left_layout.addStretch()
-
-            right = QFrame()
-            right.setObjectName("Panel")
-            right_layout = QVBoxLayout(right)
-            right_layout.setContentsMargins(22, 22, 22, 22)
-            right_layout.setSpacing(14)
-            body.addWidget(right, 4)
-
-            result_title = QLabel("Result")
-            result_title.setObjectName("SectionTitle")
-            right_layout.addWidget(result_title)
-
-            self.status_label = QLabel("Ready to calculate")
-            self.status_label.setObjectName("StatusPill")
-            self.status_label.setAlignment(Qt.AlignCenter)
-            self.status_label.setFixedHeight(36)
-            right_layout.addWidget(self.status_label)
-
-            self.transfer_card = StatCard("Transfer amount", "0.00 Tk", accent=True)
-            self.fee_card = StatCard("Fee", "0.00 Tk")
-            self.total_card = StatCard("Total deducted", "0.00 Tk")
-            self.remaining_card = StatCard("Remaining", "0.00 Tk")
-            right_layout.addWidget(self.transfer_card)
-            right_layout.addWidget(self.fee_card)
-            right_layout.addWidget(self.total_card)
-            right_layout.addWidget(self.remaining_card)
-
-            divider = QFrame()
-            divider.setFrameShape(QFrame.HLine)
-            divider.setObjectName("Divider")
-            right_layout.addWidget(divider)
-
-            instruction = QLabel(
-                "Use the pink transfer amount in your bKash app. If bKash shows a different fee, adjust the fee settings and calculate again."
-            )
-            instruction.setObjectName("Instruction")
-            instruction.setWordWrap(True)
-            right_layout.addWidget(instruction)
-
-            right_layout.addStretch()
-
-        def add_field(self, layout, label_text, widget, hint_text=None):
-            label = QLabel(label_text)
-            label.setObjectName("FormLabel")
-            layout.addWidget(label)
-            layout.addWidget(widget)
-            if hint_text:
-                hint = QLabel(hint_text)
-                hint.setObjectName("Hint")
-                layout.addWidget(hint)
-
-        def add_compact_field(self, layout, label_text, widget):
-            row = QHBoxLayout()
-            row.setSpacing(14)
-            row.setContentsMargins(0, 0, 0, 0)
-            label = QLabel(label_text)
-            label.setObjectName("MiniLabel")
-            label.setMinimumWidth(220)
-            label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            widget.setMinimumHeight(40)
-            widget.setMaximumHeight(40)
-            widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            row.addWidget(label, 0, Qt.AlignVCenter)
-            row.addWidget(widget, 1, Qt.AlignVCenter)
-            layout.addLayout(row)
-
-        def set_status(self, text, exact=None):
-            self.status_label.setText(text)
-            self.status_label.setProperty("exact", "" if exact is None else ("true" if exact else "false"))
-            self.status_label.style().unpolish(self.status_label)
-            self.status_label.style().polish(self.status_label)
-
-        def clear_result(self):
-            # Never leave an old amount on screen (or in Copy) after a failed calculation.
-            self.last_transfer = None
-            self.copy_button.setEnabled(False)
-            for card in (self.transfer_card, self.fee_card, self.total_card, self.remaining_card):
-                card.set_value("0.00 Tk")
-            self.set_status("Ready to calculate")
-
-        def calculate(self):
+        def learn(self):
             try:
-                result = find_transfer_amount(
-                    self.balance_input.text(),
-                    self.method_input.currentData(),
-                    npsb_per_1000=self.npsb_fee_input.text(),
-                    bank_percent=self.bank_percent_input.text(),
-                    min_fee=self.min_fee_input.text(),
-                    rounding_mode=self.rounding_input.currentData(),
+                percent, rounding = learn_fee_rate(
+                    self.amount_input.text(), self.fee_input.text(), self.rounding_input.currentData()
                 )
             except CalculatorError as exc:
-                self.clear_result()
-                QMessageBox.warning(self, "Invalid input", str(exc))
+                self.say(str(exc), error=True)
                 return
-            except Exception as exc:  # never let a slot exception kill the windowed EXE
-                self.clear_result()
-                QMessageBox.critical(self, "Unexpected error", f"Could not calculate: {exc}")
+            rate = percent * 10 if self.is_npsb else percent
+            # The fee bKash showed proves there is no minimum above it.
+            self.fill({"rate": plain_rate(rate), "min_fee": "0", "rounding": rounding})
+            unit = "Tk per 1,000" if self.is_npsb else "%"
+            self.say(f"The rate is {plain_rate(rate)}{'' if unit == '%' else ' '}{unit}. Save it to use it from now on.")
+
+        def save(self):
+            profile = {
+                "rate": self.rate_input.text().strip(),
+                "min_fee": self.min_input.text().strip(),
+                "rounding": self.rounding_input.currentData(),
+            }
+            try:
+                profile["rate"] = plain_rate(fee_setting(profile["rate"], "Fee rate"))
+                profile["min_fee"] = plain_rate(fee_setting(profile["min_fee"], "Minimum fee"))
+            except CalculatorError as exc:
+                self.say(str(exc), error=True)
                 return
+            self.profile = profile
+            self.accept()
 
-            if result["transfer"] <= 0:
-                self.clear_result()
-                self.set_status("Balance too low for this fee", exact=False)
-                self.remaining_card.set_value(f"{result['remaining']:.2f} Tk")
-                return
+    class MainWindow(QMainWindow):
+        WIDE = 760
 
-            self.last_transfer = f"{result['transfer']:.2f}"
-            self.copy_button.setEnabled(True)
-            self.set_status("Exact zero match" if result["exact"] else "Closest safe amount", result["exact"])
+        def __init__(self):
+            super().__init__()
+            self.profiles = Profiles()
+            self.last_transfer = None
+            self.setWindowTitle("TakaTrim")
+            self.setMinimumSize(360, 480)
+            self.resize(920, 500)
 
-            self.transfer_card.set_value(f"{result['transfer']:.2f} Tk")
-            self.fee_card.set_value(f"{result['fee']:.2f} Tk")
-            self.total_card.set_value(f"{result['total']:.2f} Tk")
-            self.remaining_card.set_value(f"{result['remaining']:.2f} Tk")
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.setCentralWidget(scroll)
+            content = QWidget()
+            content.setObjectName("Page")
+            scroll.setWidget(content)
+            page = QVBoxLayout(content)
+            page.setContentsMargins(24, 20, 24, 24)
+            page.setSpacing(18)
+
+            page.addLayout(self.build_header())
+            self.body = QBoxLayout(QBoxLayout.LeftToRight)
+            self.body.setSpacing(18)
+            self.body.addWidget(self.build_inputs(), 1)
+            self.body.addWidget(self.build_result(), 1)
+            page.addLayout(self.body, 1)
+
+            self.copy_timer = QTimer(self)
+            self.copy_timer.setSingleShot(True)
+            self.copy_timer.timeout.connect(lambda: self.copy_button.setText("Copy amount"))
+
+            store = self.profiles.store
+            index = self.bank_input.findData(str(store.value("bank", DEFAULT_BANK)))
+            self.bank_input.setCurrentIndex(max(index, 0))
+            saved_bank = str(store.value("method", METHOD_NPSB)) == METHOD_BANK
+            (self.bank_button if saved_bank else self.npsb_button).setChecked(True)
+
+            self.balance_input.textChanged.connect(self.recalculate)
+            self.balance_input.returnPressed.connect(self.copy_amount)
+            self.bank_input.currentIndexChanged.connect(self.on_choice)
+            self.method_group.buttonClicked.connect(self.on_choice)
+            self.on_choice()
+            self.balance_input.setFocus()
+
+        def build_header(self):
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            icon_path = resource_path("app_icon.ico")
+            if os.path.exists(icon_path):
+                mark = QLabel()
+                mark.setPixmap(QIcon(icon_path).pixmap(36, 36))
+                row.addWidget(mark)
+            row.addWidget(label("TakaTrim", "AppName"))
+            row.addStretch()
+            self.fees_button = button("Fee settings", "Quiet", self.open_fees)
+            row.addWidget(self.fees_button)
+            return row
+
+        def build_inputs(self):
+            panel = QFrame()
+            panel.setObjectName("Panel")
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(24, 22, 24, 24)
+            layout.setSpacing(8)
+
+            caption = label("bKash balance (Tk)")
+            self.balance_input = QLineEdit()
+            self.balance_input.setObjectName("Balance")
+            self.balance_input.setPlaceholderText("0.00")
+            self.balance_input.setClearButtonEnabled(True)
+            caption.setBuddy(self.balance_input)
+            layout.addWidget(caption)
+            layout.addWidget(self.balance_input)
+            self.error_label = label("", "Error", wrap=True)
+            layout.addWidget(self.error_label)
+
+            layout.addSpacing(8)
+            layout.addWidget(label("Send with"))
+            track = QFrame()
+            track.setObjectName("Track")
+            segments = QHBoxLayout(track)
+            segments.setContentsMargins(4, 4, 4, 4)
+            segments.setSpacing(4)
+            self.method_group = QButtonGroup(self)
+            self.npsb_button = QPushButton("NPSB")
+            self.bank_button = QPushButton("Bank Transfer")
+            for segment in (self.npsb_button, self.bank_button):
+                segment.setObjectName("Segment")
+                segment.setCheckable(True)
+                segment.setCursor(Qt.PointingHandCursor)
+                segment.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                self.method_group.addButton(segment)
+                segments.addWidget(segment)
+            layout.addWidget(track)
+
+            layout.addSpacing(8)
+            self.bank_label = label("Your bank")
+            self.bank_input = QComboBox()
+            self.bank_input.setCursor(Qt.PointingHandCursor)
+            for key, name, _rate in BANKS:
+                self.bank_input.addItem(name, key)
+            self.bank_input.setMaxVisibleItems(len(BANKS))
+            self.bank_input.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            self.bank_label.setBuddy(self.bank_input)
+            layout.addWidget(self.bank_label)
+            layout.addWidget(self.bank_input)
+            self.rate_label = label("", "Muted", wrap=True)
+            layout.addWidget(self.rate_label)
+            layout.addStretch()
+            return panel
+
+        def build_result(self):
+            panel = QFrame()
+            panel.setObjectName("Result")
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(24, 22, 24, 16)
+            layout.setSpacing(8)
+
+            layout.addWidget(label("Send this amount"))
+            self.amount_label = QLabel()
+            self.amount_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.amount_label.setMinimumHeight(66)
+            layout.addWidget(self.amount_label)
+            self.copy_button = button("Copy amount", "Copy", self.copy_amount)
+            layout.addWidget(self.copy_button)
+
+            layout.addSpacing(10)
+            self.fee_label = self.add_row(layout, "bKash fee")
+            self.total_label = self.add_row(layout, "Total taken")
+            rule = QFrame()
+            rule.setObjectName("Rule")
+            layout.addWidget(rule)
+            self.left_label = self.add_row(layout, "Left in bKash", "Left")
+            self.status_label = label("", "Status", wrap=True)
+            layout.addWidget(self.status_label)
+            layout.addStretch()
+            layout.addWidget(button("bKash shows a different fee?", "Link", self.open_fees), 0, Qt.AlignLeft)
+            return panel
+
+        def add_row(self, layout, caption, name="Value"):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(caption))
+            row.addStretch()
+            value = label("", name)
+            row.addWidget(value)
+            layout.addLayout(row)
+            return value
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            wide = self.width() >= self.WIDE
+            self.body.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+
+        def method(self):
+            return METHOD_BANK if self.bank_button.isChecked() else METHOD_NPSB
+
+        def profile_key(self):
+            return self.bank_input.currentData() if self.method() == METHOD_BANK else METHOD_NPSB
+
+        def on_choice(self, *_):
+            is_bank = self.method() == METHOD_BANK
+            self.bank_label.setVisible(is_bank)
+            self.bank_input.setVisible(is_bank)
+            self.profiles.store.setValue("method", self.method())
+            self.profiles.store.setValue("bank", self.bank_input.currentData())
+            self.recalculate()
+
+        def open_fees(self):
+            key = self.profile_key()
+            title = "NPSB" if key == METHOD_NPSB else self.bank_input.currentText()
+            dialog = FeeDialog(self, key, title, self.profiles.get(key), self.last_transfer or "")
+            if dialog.exec():
+                self.profiles.save(key, dialog.profile)
+                self.recalculate()
+
+        def recalculate(self, *_):
+            """Runs on every change, so an old amount can never stay on screen."""
+            method, profile = self.method(), self.profiles.get(self.profile_key())
+            if method == METHOD_NPSB:
+                rate_text = f"Fee: {profile['rate']} Tk per 1,000 Tk"
+            else:
+                rate_text = f"Fee: {profile['rate']}%"
+                if to_decimal(profile["min_fee"]) > 0:
+                    rate_text += f", at least {profile['min_fee']} Tk"
+            self.rate_label.setText(rate_text)
+
+            result, error = None, ""
+            if self.balance_input.text().strip():
+                try:
+                    result = find_transfer_amount(
+                        self.balance_input.text(),
+                        method,
+                        npsb_per_1000=profile["rate"],
+                        bank_percent=profile["rate"],
+                        min_fee=profile["min_fee"],
+                        rounding_mode=profile["rounding"],
+                    )
+                    if result["transfer"] <= 0:
+                        result, error = None, "This balance is too small to cover the fee."
+                except CalculatorError as exc:
+                    error = str(exc)
+            self.error_label.setText(error)
+            self.error_label.setVisible(bool(error))
+            self.show_result(result)
+
+        def show_result(self, result):
+            self.copy_timer.stop()
+            self.copy_button.setText("Copy amount")
+            self.copy_button.setEnabled(result is not None)
+            self.last_transfer = f"{result['transfer']:.2f}" if result else None
+
+            amount = f"{result['transfer']:,.2f}" if result else "0.00"
+            size = 48 if len(amount) <= 9 else 36
+            color = "#ffffff" if result else "#b98ca0"
+            self.amount_label.setText(amount)
+            self.amount_label.setStyleSheet(f"font-size: {size}px; font-weight: 700; color: {color};")
+
+            def tk(name):
+                return f"{result[name]:,.2f} Tk" if result else "–"
+
+            self.fee_label.setText(tk("fee"))
+            self.total_label.setText(tk("total"))
+            self.left_label.setText(tk("remaining"))
+            if not result:
+                state, status = "", "Type your balance to see the amount."
+            elif result["exact"]:
+                state, status = "zero", "Your balance goes to zero."
+            else:
+                state, status = "some", "No amount reaches exactly zero here. This is the closest."
+            self.status_label.setText(status)
+            self.left_label.setProperty("state", state)
+            self.left_label.style().unpolish(self.left_label)
+            self.left_label.style().polish(self.left_label)
 
         def copy_amount(self):
             if not self.last_transfer:
                 return
             clipboard = QGuiApplication.clipboard()
             clipboard.setText(self.last_transfer)
-            if clipboard.text() == self.last_transfer:
-                self.set_status(f"Copied {self.last_transfer} Tk", exact=True)
-                self.show_copy_toast(f"✓ Copied {self.last_transfer} Tk")
-            else:
-                self.set_status("Copy failed, try again", exact=False)
-                self.show_copy_toast("Copy failed")
-
-        def apply_styles(self):
-            self.setStyleSheet(
-                """
-                QWidget#Root {
-                    background: #f4f6fb;
-                    font-family: Segoe UI, Arial, sans-serif;
-                    color: #111827;
-                }
-                QFrame#Hero {
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e2136e, stop:1 #8b5cf6);
-                    border-radius: 24px;
-                }
-                QLabel#LogoMark {
-                    background: rgba(255, 255, 255, 0.20);
-                    border: 1px solid rgba(255, 255, 255, 0.34);
-                    border-radius: 32px;
-                    color: white;
-                    font-size: 32px;
-                    font-weight: 900;
-                }
-                QLabel#HeroTitle {
-                    color: white;
-                    font-size: 28px;
-                    font-weight: 900;
-                    letter-spacing: -0.4px;
-                }
-                QLabel#HeroSubtitle {
-                    color: rgba(255, 255, 255, 0.86);
-                    font-size: 14px;
-                }
-                QLabel#Badge {
-                    color: white;
-                    background: rgba(255, 255, 255, 0.18);
-                    border: 1px solid rgba(255, 255, 255, 0.32);
-                    border-radius: 17px;
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    font-size: 12px;
-                    font-weight: 800;
-                    letter-spacing: 1px;
-                }
-                QFrame#Panel {
-                    background: white;
-                    border: 1px solid #e7eaf0;
-                    border-radius: 22px;
-                }
-                QFrame#InnerPanel {
-                    background: #f9fafc;
-                    border: 1px solid #edf0f5;
-                    border-radius: 16px;
-                    margin-bottom: 0px;
-                }
-                QFrame#ButtonBar {
-                    background: transparent;
-                    border: none;
-                    margin-top: 6px;
-                }
-                QLabel#SectionTitle {
-                    color: #101828;
-                    font-size: 20px;
-                    font-weight: 800;
-                }
-                QLabel#SmallTitle {
-                    color: #101828;
-                    font-size: 15px;
-                    font-weight: 800;
-                }
-                QLabel#FormLabel, QLabel#MiniLabel {
-                    color: #344054;
-                    font-weight: 700;
-                    font-size: 13px;
-                }
-                QLabel#Hint, QLabel#Instruction {
-                    color: #667085;
-                    font-size: 12px;
-                    line-height: 1.35;
-                }
-                QLineEdit, QComboBox {
-                    color: #111827;
-                    selection-background-color: #e2136e;
-                    selection-color: white;
-                    background: white;
-                    border: 1px solid #d0d5dd;
-                    border-radius: 12px;
-                    padding: 10px 12px;
-                    font-size: 15px;
-                    min-height: 20px;
-                }
-                QLineEdit:focus, QComboBox:focus {
-                    border: 2px solid #e2136e;
-                    padding: 9px 11px;
-                }
-                QComboBox::drop-down {
-                    border: 0;
-                    width: 30px;
-                }
-                QComboBox QAbstractItemView {
-                    background: white;
-                    color: #111827;
-                    selection-background-color: #fff1f7;
-                    selection-color: #e2136e;
-                }
-                QPushButton {
-                    border: none;
-                    border-radius: 13px;
-                    padding: 13px 16px;
-                    font-size: 15px;
-                    font-weight: 800;
-                }
-                QPushButton#PrimaryButton {
-                    background: #e2136e;
-                    color: white;
-                }
-                QPushButton#PrimaryButton:hover {
-                    background: #c70f61;
-                }
-                QPushButton#PrimaryButton:pressed {
-                    background: #a90d52;
-                }
-                QPushButton#SecondaryButton {
-                    background: #f2f4f7;
-                    color: #344054;
-                }
-                QPushButton#SecondaryButton:hover {
-                    background: #e4e7ec;
-                }
-                QPushButton#SecondaryButton:disabled {
-                    color: #98a2b3;
-                }
-                QLabel#StatusPill {
-                    background: #f2f4f7;
-                    color: #344054;
-                    border-radius: 18px;
-                    font-weight: 800;
-                }
-                QLabel#StatusPill[exact="true"] {
-                    background: #ecfdf3;
-                    color: #027a48;
-                }
-                QLabel#StatusPill[exact="false"] {
-                    background: #fff7ed;
-                    color: #b45309;
-                }
-                QFrame#AccentStatCard {
-                    background: #fff1f7;
-                    border: 1px solid #ffd0e2;
-                    border-radius: 18px;
-                }
-                QFrame#StatCard {
-                    background: #f9fafb;
-                    border: 1px solid #edf0f5;
-                    border-radius: 18px;
-                }
-                QLabel#StatLabel {
-                    color: #667085;
-                    font-size: 12px;
-                    font-weight: 800;
-                    text-transform: uppercase;
-                    letter-spacing: 0.6px;
-                }
-                QLabel#AccentStatValue {
-                    color: #e2136e;
-                    font-size: 30px;
-                    font-weight: 900;
-                    letter-spacing: -0.8px;
-                }
-                QLabel#StatValue {
-                    color: #101828;
-                    font-size: 20px;
-                    font-weight: 800;
-                }
-                QFrame#Divider {
-                    color: #edf0f5;
-                    background: #edf0f5;
-                    max-height: 1px;
-                }
-                QMessageBox {
-                    background: white;
-                }
-                QLabel#CopyToast {
-                    background: #101828;
-                    color: white;
-                    border-radius: 18px;
-                    font-size: 13px;
-                    font-weight: 800;
-                }
-                """
-                + self.combo_arrow_style()
-            )
-
-        def combo_arrow_style(self):
-            # Styling QComboBox removes Qt's native arrow, so draw a chevron and use it.
-            arrows = {}
-            for name, color in (("idle", "#667085"), ("active", "#e2136e")):
-                pixmap = QPixmap(28, 18)
-                pixmap.setDevicePixelRatio(2.0)
-                pixmap.fill(Qt.transparent)
-                painter = QPainter(pixmap)
-                painter.setRenderHint(QPainter.Antialiasing)
-                pen = QPen(QColor(color), 2.0)
-                pen.setCapStyle(Qt.RoundCap)
-                pen.setJoinStyle(Qt.RoundJoin)
-                painter.setPen(pen)
-                painter.drawPolyline([QPointF(2.5, 2.5), QPointF(7.0, 6.5), QPointF(11.5, 2.5)])
-                painter.end()
-                path = os.path.join(tempfile.gettempdir(), f"takatrim_combo_arrow_{name}.png")
-                pixmap.save(path, "PNG")
-                arrows[name] = path.replace("\\", "/")
-            return f"""
-                QComboBox {{
-                    padding-right: 36px;
-                }}
-                QComboBox:focus {{
-                    padding-right: 35px;
-                }}
-                QComboBox:hover:!focus {{
-                    border: 1px solid #e2136e;
-                }}
-                QComboBox::drop-down {{
-                    subcontrol-origin: padding;
-                    subcontrol-position: center right;
-                    width: 36px;
-                    border: 0;
-                }}
-                QComboBox::down-arrow {{
-                    image: url("{arrows['idle']}");
-                    width: 14px;
-                    height: 9px;
-                }}
-                QComboBox::down-arrow:hover, QComboBox::down-arrow:on {{
-                    image: url("{arrows['active']}");
-                }}
-                """
+            copied = clipboard.text() == self.last_transfer
+            self.copy_button.setText(f"Copied {self.last_transfer}" if copied else "Copy failed, try again")
+            self.copy_timer.start(1500)
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    # The design is light-only. Without this, Windows dark mode gives Qt a white
-    # text palette and typed text becomes invisible on the white input boxes.
+    app.setStyle("Fusion")
+
+    def apply_theme(scheme=None):
+        colors = DARK if is_dark(scheme) else LIGHT
+        app.setPalette(make_palette(colors))
+        app.setStyleSheet(make_style(colors))
+
+    apply_theme()
     try:
-        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
-    except AttributeError:  # Qt < 6.8
+        app.styleHints().colorSchemeChanged.connect(apply_theme)
+    except AttributeError:  # Qt < 6.5
         pass
     icon_path = resource_path("app_icon.ico")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
     window = MainWindow()
+    if not show:  # lets a script drive or screenshot the window
+        return window, apply_theme
     window.show()
     return app.exec()
 
@@ -964,6 +961,37 @@ class BkashCalculatorTests(unittest.TestCase):
         self.assertEqual(result["total"], Decimal("31.93"))
         self.assertTrue(result["exact"])
 
+    def test_bank_rates_reach_zero(self):
+        # The old fixed 1.25% fee left 7.41 Tk behind on this balance at bKash's 1.10%.
+        result = find_transfer_amount("5000", METHOD_BANK)
+        self.assertEqual(result["transfer"], Decimal("4945.60"))
+        self.assertEqual(result["fee"], Decimal("54.40"))
+        self.assertTrue(result["exact"])
+
+    def test_no_minimum_fee_by_default(self):
+        self.assertEqual(calculate_fee("100", METHOD_BANK), Decimal("1.10"))
+
+    def test_learn_fee_rate(self):
+        for amount, fee, expected in (
+            ("4945.60", "54.40", ("1.10", ROUND_NORMAL)),
+            ("500", "5.00", ("1.00", ROUND_NORMAL)),
+            ("6555.75", "81.95", ("1.25", ROUND_NORMAL)),
+            ("503.10", "4.27", ("0.85", ROUND_CUT_DOWN)),
+        ):
+            percent, mode = learn_fee_rate(amount, fee)
+            self.assertEqual((percent, mode), (Decimal(expected[0]), expected[1]))
+
+    def test_learn_fee_rate_rejects_bad_input(self):
+        for amount, fee in (("0", "5"), ("100", "0"), ("100", "10"), ("", "1")):
+            with self.assertRaises(CalculatorError):
+                learn_fee_rate(amount, fee)
+
+    def test_plain_rate(self):
+        self.assertEqual(plain_rate(Decimal("1.1")), "1.10")
+        self.assertEqual(plain_rate(Decimal("8.500")), "8.50")
+        self.assertEqual(plain_rate(Decimal("10")), "10.00")
+        self.assertEqual(plain_rate(Decimal("1.255")), "1.255")
+
     def test_invalid_method(self):
         with self.assertRaises(CalculatorError):
             calculate_fee("100", "wrong")
@@ -995,7 +1023,7 @@ class BkashCalculatorTests(unittest.TestCase):
         self.assertEqual(result["total"] + result["remaining"], Decimal("100.00"))
 
     def test_balance_below_bank_min_fee(self):
-        result = find_transfer_amount("5.00", METHOD_BANK)
+        result = find_transfer_amount("5.00", METHOD_BANK, min_fee="10.00")
         self.assertEqual(result["transfer"], Decimal("0.00"))
         self.assertEqual(result["remaining"], Decimal("5.00"))
         self.assertFalse(result["exact"])

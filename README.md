@@ -6,10 +6,11 @@ It comes as a standalone Windows app (**TakaTrim.exe**, no installation needed) 
 
 ## Features
 
-* Calculate exact bKash to Bank transfer amount
-* Supports bKash NPSB transfer calculation
-* Supports regular bKash to Bank transfer calculation
-* Editable fee settings, including fee rounding mode
+* Shows the exact amount to send as you type
+* Supports NPSB and regular bKash to Bank transfers
+* Separate, remembered fee for NPSB and for each bank
+* Works out the right rate from a fee bKash showed you
+* Light and dark mode, and layouts that fit small phones and small windows
 * Accepts balances typed as `1,000.50`, `৳ 940.39` or `940.39 Tk`
 * Copy calculated amount with one click
 * Instant results, even for very large balances
@@ -19,14 +20,21 @@ It comes as a standalone Windows app (**TakaTrim.exe**, no installation needed) 
 
 1. Open `TakaTrim.exe`
 2. Enter your current bKash balance
-3. Select the transfer type
-4. Click **Calculate amount**
-5. Copy the transfer amount
-6. Enter that amount in your bKash app
+3. Choose **NPSB** or **Bank Transfer** (and your bank)
+4. Copy the amount
+5. Enter that amount in your bKash app
+
+## Bank fees
+
+The Bank Transfer fee depends on the bank. TakaTrim starts with the rates listed on bkash.com in December 2026: 1.10% for most banks, 1.00% for Agrani and Sonali, and 1.25% for Visa debit cards. NPSB starts at 8.50 Tk per 1,000 Tk.
+
+If bKash shows a different fee, your balance will not reach zero. Click **bKash shows a different fee?**, type the amount and the fee from the bKash confirm screen, and choose **Work out the rate**, then **Save fee**. TakaTrim remembers it for that bank.
 
 ## Fee rounding
 
-bKash fees often have more than 2 decimals (for example 4.27635 Tk). **Round normally** turns that into 4.28; **Cut extra decimals** turns it into 4.27. Both usually reach a zero balance, but the transfer amount can differ by 1 paisa. If bKash shows a fee 1 paisa different from TakaTrim, switch the rounding mode.
+bKash fees often have more than 2 decimals (for example 4.27635 Tk). **Round normally** turns that into 4.28; **Cut extra decimals** turns it into 4.27. Both usually reach a zero balance, but the transfer amount can differ by 1 paisa. If bKash shows a fee 1 paisa different from TakaTrim, switch the rounding mode in **Fee settings**.
+
+About 1 balance in 100 cannot reach exactly zero with any amount. TakaTrim then shows the closest one, which leaves 0.01 Tk.
 
 ## Build the Windows EXE
 
