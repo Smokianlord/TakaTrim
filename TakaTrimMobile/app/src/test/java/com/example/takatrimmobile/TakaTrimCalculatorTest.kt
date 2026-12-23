@@ -32,15 +32,61 @@ class TakaTrimCalculatorTest {
 
     @Test
     fun bank_6637_70_isExact() {
-        val r = TakaTrimCalculator.findTransferAmount("6637.70", TransferMethod.BANK)
+        val r = TakaTrimCalculator.findTransferAmount("6637.70", TransferMethod.BANK, FeeSettings(bankPercent = "1.25"))
         assertEquals(bd("6555.75"), r.transfer)
         assertEquals(bd("81.95"), r.fee)
         assertTrue(r.exact)
     }
 
+    /** The old fixed 1.25% fee left 7.41 Tk behind on this balance at bKash's 1.10%. */
+    @Test
+    fun bank_5000_reachesZero() {
+        val r = TakaTrimCalculator.findTransferAmount("5000", TransferMethod.BANK)
+        assertEquals(bd("4945.60"), r.transfer)
+        assertEquals(bd("54.40"), r.fee)
+        assertTrue(r.exact)
+    }
+
+    @Test
+    fun noMinimumFeeByDefault() {
+        assertEquals(bd("1.10"), TakaTrimCalculator.calculateFee(bd("100"), TransferMethod.BANK))
+    }
+
+    @Test
+    fun learnsFeeRate() {
+        fun check(amount: String, fee: String, percent: String, rounding: FeeRounding) {
+            val learned = TakaTrimCalculator.learnFeeRate(amount, fee)
+            assertEquals(percent, TakaTrimCalculator.plainRate(learned.percent))
+            assertEquals(rounding, learned.rounding)
+        }
+        check("4945.60", "54.40", "1.10", FeeRounding.NORMAL)
+        check("500", "5.00", "1.00", FeeRounding.NORMAL)
+        check("6555.75", "81.95", "1.25", FeeRounding.NORMAL)
+        check("503.10", "4.27", "0.85", FeeRounding.CUT_DOWN)
+    }
+
+    @Test
+    fun learnFeeRateRejectsBadInput() {
+        for ((amount, fee) in listOf("0" to "5", "100" to "0", "100" to "10", "" to "1")) {
+            try {
+                TakaTrimCalculator.learnFeeRate(amount, fee)
+                fail("Expected rejection for $amount / $fee")
+            } catch (expected: CalculatorException) {
+                // rejected as intended
+            }
+        }
+    }
+
+    @Test
+    fun plainRateFormatting() {
+        assertEquals("1.10", TakaTrimCalculator.plainRate(bd("1.1")))
+        assertEquals("10.00", TakaTrimCalculator.plainRate(bd("10")))
+        assertEquals("1.255", TakaTrimCalculator.plainRate(bd("1.2550")))
+    }
+
     @Test
     fun bank_minimumFee() {
-        val r = TakaTrimCalculator.findTransferAmount("31.93", TransferMethod.BANK)
+        val r = TakaTrimCalculator.findTransferAmount("31.93", TransferMethod.BANK, FeeSettings(minFee = "10.00"))
         assertEquals(bd("21.93"), r.transfer)
         assertEquals(bd("10.00"), r.fee)
         assertTrue(r.exact)
@@ -48,7 +94,7 @@ class TakaTrimCalculatorTest {
 
     @Test
     fun bank_balanceBelowMinimumFee() {
-        val r = TakaTrimCalculator.findTransferAmount("5.00", TransferMethod.BANK)
+        val r = TakaTrimCalculator.findTransferAmount("5.00", TransferMethod.BANK, FeeSettings(minFee = "10.00"))
         assertEquals(bd("0.00"), r.transfer)
         assertEquals(bd("5.00"), r.remaining)
         assertFalse(r.exact)

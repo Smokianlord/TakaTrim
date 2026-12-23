@@ -8,8 +8,8 @@ import java.math.RoundingMode
  * Mirrors the desktop app (bkash_zero_balance_desktop_app.py).
  */
 enum class TransferMethod(val label: String) {
-    NPSB("NPSB (bKash to Bank)"),
-    BANK("Bank Transfer (bKash to Bank)"),
+    NPSB("NPSB"),
+    BANK("Bank Transfer"),
 }
 
 enum class FeeRounding(val label: String, val mode: RoundingMode) {
@@ -17,10 +17,48 @@ enum class FeeRounding(val label: String, val mode: RoundingMode) {
     CUT_DOWN("Cut extra decimals", RoundingMode.DOWN),
 }
 
+/** Fee % as listed on bkash.com in December 2026. Each rate can be changed in the app. */
+enum class Bank(val label: String, val defaultPercent: String) {
+    OTHER("Other bank", "1.10"),
+    AB("AB Bank", "1.10"),
+    AGRANI("Agrani Bank", "1.00"),
+    BRAC("BRAC Bank", "1.10"),
+    CITY("City Bank", "1.10"),
+    DHAKA("Dhaka Bank", "1.10"),
+    EASTERN("Eastern Bank", "1.10"),
+    IFIC("IFIC Bank", "1.10"),
+    MUTUAL_TRUST("Mutual Trust Bank", "1.10"),
+    PUBALI("Pubali Bank", "1.10"),
+    SONALI("Sonali Bank", "1.00"),
+    SOUTHEAST("Southeast Bank", "1.10"),
+    VISA("Visa debit card", "1.25"),
+}
+
+/** Remembered fee for NPSB (rate = Tk per 1,000) or for one bank (rate = percent). */
+data class FeeProfile(
+    val rate: String,
+    val minFee: String = "0",
+    val rounding: FeeRounding = FeeRounding.NORMAL,
+) {
+    fun toSettings() = FeeSettings(
+        npsbPer1000 = rate,
+        bankPercent = rate,
+        minFee = minFee,
+        rounding = rounding,
+    )
+
+    companion object {
+        /** [bank] is null for NPSB. */
+        fun default(bank: Bank?) = FeeProfile(rate = bank?.defaultPercent ?: "8.50")
+    }
+}
+
+data class LearnedRate(val percent: BigDecimal, val rounding: FeeRounding)
+
 data class FeeSettings(
     val npsbPer1000: String = "8.50",
-    val bankPercent: String = "1.25",
-    val minFee: String = "10.00",
+    val bankPercent: String = "1.10",
+    val minFee: String = "0",
     val rounding: FeeRounding = FeeRounding.NORMAL,
 )
 
@@ -55,6 +93,48 @@ object TakaTrimCalculator {
 
     fun parseMoney(text: String, fieldName: String): BigDecimal =
         parseNumber(text, fieldName).setScale(2, RoundingMode.HALF_UP)
+
+    /** Formats a rate with at least 2 decimals and no trailing zeros after that. */
+    fun plainRate(value: BigDecimal): String {
+        val stripped = value.stripTrailingZeros()
+        return stripped.setScale(maxOf(2, stripped.scale())).toPlainString()
+    }
+
+    /** Checks a profile typed by the user and returns it tidied up. */
+    fun validated(profile: FeeProfile) = profile.copy(
+        rate = plainRate(parseFeeSetting(profile.rate, "Fee rate")),
+        minFee = plainRate(parseFeeSetting(profile.minFee, "Minimum fee")),
+    )
+
+    /**
+     * Works out the fee percent and rounding from one real bKash transfer.
+     * The shown fee is already rounded, so many rates fit it. Real rates are tidy numbers,
+     * so take the tidiest one that reproduces the fee exactly.
+     */
+    fun learnFeeRate(
+        amountText: String,
+        feeText: String,
+        preferred: FeeRounding = FeeRounding.NORMAL,
+    ): LearnedRate {
+        val amount = parseMoney(amountText, "Amount")
+        val fee = parseMoney(feeText, "Fee")
+        if (amount.signum() <= 0 || fee.signum() <= 0) {
+            throw CalculatorException("Enter the amount and the fee, both above 0.")
+        }
+        val raw = fee.multiply(HUNDRED).divide(amount, 12, RoundingMode.HALF_UP)
+        if (raw > BigDecimal("5")) {
+            throw CalculatorException("That fee is over 5% of the amount. Check both numbers.")
+        }
+        val modes = listOf(preferred) + FeeRounding.entries.filter { it != preferred }
+        for (step in listOf("0.05", "0.01", "0.005", "0.001").map(::BigDecimal)) {
+            val percent = raw.divide(step, 0, RoundingMode.HALF_UP).multiply(step)
+            for (rounding in modes) {
+                val candidate = amount.multiply(percent).divide(HUNDRED).setScale(2, rounding.mode)
+                if (candidate.compareTo(fee) == 0) return LearnedRate(percent, rounding)
+            }
+        }
+        return LearnedRate(raw.setScale(6, RoundingMode.HALF_UP), preferred)
+    }
 
     private fun parseFeeSetting(text: String, fieldName: String): BigDecimal {
         val number = parseNumber(text, fieldName)
