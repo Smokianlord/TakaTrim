@@ -4,6 +4,28 @@ TakaTrim calculates the exact amount you need to transfer from bKash to your ban
 
 It comes as a standalone Windows app (**TakaTrim.exe**, no installation needed) and an Android app (`TakaTrimMobile`).
 
+## Preview
+
+### Windows
+
+<p align="center">
+  <img src="docs/images/desktop-light.png" width="720" alt="TakaTrim on Windows, light mode">
+</p>
+<p align="center">
+  <img src="docs/images/desktop-dark.png" width="720" alt="TakaTrim on Windows, dark mode">
+</p>
+
+### Android
+
+<p align="center">
+  <img src="docs/images/android-light.png" width="260" alt="TakaTrim on Android, light mode">
+  <img src="docs/images/android-dark.png" width="260" alt="TakaTrim on Android, dark mode">
+</p>
+
+## Download
+
+Get **TakaTrim.exe** (Windows) or **TakaTrim.apk** (Android) from the [latest release](https://github.com/Smokianlord/TakaTrim/releases/latest).
+
 ## Features
 
 * Shows the exact amount to send as you type
