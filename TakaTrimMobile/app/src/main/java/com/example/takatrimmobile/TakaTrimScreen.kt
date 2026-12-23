@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -487,14 +488,28 @@ private fun BankBadge(bank: Bank) {
     }
 }
 
+/**
+ * A bottom sheet with a fixed gap below the status bar. By default the sheet pads its content for the
+ * status bar depending on where the sheet is, so a tall one changes height as it moves and never settles.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BankSheet(selected: Bank, feeOf: (Bank) -> String, onSelected: (Bank) -> Unit, onDismiss: () -> Unit) {
+private fun AppSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.padding(top = top),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom) },
     ) {
+        content()
+    }
+}
+
+@Composable
+private fun BankSheet(selected: Bank, feeOf: (Bank) -> String, onSelected: (Bank) -> Unit, onDismiss: () -> Unit) {
+    AppSheet(onDismiss) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
@@ -804,7 +819,6 @@ private fun LeftoverNote(result: CalculationResult?) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FeeSheet(
     bank: Bank?,
@@ -813,11 +827,7 @@ private fun FeeSheet(
     onSave: (FeeProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
+    AppSheet(onDismiss) {
         FeeForm(bank = bank, profile = profile, amount = amount, onSave = onSave)
     }
 }
