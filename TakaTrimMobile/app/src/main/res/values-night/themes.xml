@@ -1,5 +1,5 @@
 <resources>
     <style name="Theme.TakaTrimMobile" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#170F13</item>
+        <item name="android:windowBackground">#150A14</item>
     </style>
 </resources>

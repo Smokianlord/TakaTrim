@@ -24,6 +24,7 @@ Command-line examples still work:
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_DOWN, getcontext
+import math
 import os
 import sys
 import tempfile
@@ -376,8 +377,20 @@ def run_cli(args):
 def run_gui_app(show=True):
     """Run the real desktop GUI. PySide6 is imported lazily for test/CLI safety."""
     try:
-        from PySide6.QtCore import QPointF, QSettings, Qt, QTimer
-        from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap
+        from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QTimer
+        from PySide6.QtGui import (
+            QColor,
+            QFont,
+            QGuiApplication,
+            QIcon,
+            QLinearGradient,
+            QPainter,
+            QPainterPath,
+            QPalette,
+            QPen,
+            QPixmap,
+            QPolygonF,
+        )
         from PySide6.QtWidgets import (
             QApplication,
             QBoxLayout,
@@ -405,17 +418,21 @@ def run_gui_app(show=True):
         )
         return 1
 
-    # The result card stays plum in both themes, so its colours are not listed here.
+    # Same colours as the Android app and the icon. The engraved panel is the same in both themes.
     LIGHT = {
-        "bg": "#f7f3f5", "panel": "#ffffff", "field": "#ffffff", "track": "#f0e9ec",
-        "line": "#d9ced3", "text": "#23131b", "muted": "#6f5c65",
-        "pink": "#d01065", "pink_hover": "#ad0b53", "tint": "#fdeaf2", "quiet": "#f0e9ec", "error": "#b42318",
+        "bg": "#f9eff4", "panel": "#ffffff", "stub": "#fff6fa", "field": "#ffffff", "track": "#f6e6ee",
+        "line": "#e3c9d6", "text": "#2b0f22", "muted": "#765767",
+        "pink": "#c2126a", "pink_hover": "#99104f", "tint": "#fdeaf2", "quiet": "#f6e6ee", "error": "#b42318",
+        "mint": "#d3f7e4", "on_mint": "#07553a", "amber": "#ffebc2", "on_amber": "#6b4300",
     }
     DARK = {
-        "bg": "#170f13", "panel": "#231920", "field": "#2c2028", "track": "#170f13",
-        "line": "#4b3a43", "text": "#f7edf1", "muted": "#b9a5ae",
-        "pink": "#ff6fa8", "pink_hover": "#ff94bf", "tint": "#43202f", "quiet": "#36282f", "error": "#ff9b8f",
+        "bg": "#150a14", "panel": "#2a1628", "stub": "#231121", "field": "#331c31", "track": "#3b2138",
+        "line": "#5a3a55", "text": "#fceef5", "muted": "#cbaabd",
+        "pink": "#ff8aba", "pink_hover": "#ffaacd", "tint": "#4b2340", "quiet": "#3b2138", "error": "#ff9b8f",
+        "mint": "#123f30", "on_mint": "#8ff0c0", "amber": "#47320d", "on_amber": "#ffd98a",
     }
+    GOLD = "#ffc53d"
+    theme = dict(LIGHT)  # the colours in use, for widgets that paint themselves
 
     def is_dark(scheme=None):
         try:
@@ -449,17 +466,50 @@ def run_gui_app(show=True):
         pixmap.save(path, "PNG")
         return path.replace("\\", "/")
 
+    def glyph(name, color, size=20):
+        """Small line icons, drawn so the app needs no extra image files."""
+        pixmap = QPixmap(size * 3, size * 3)
+        pixmap.setDevicePixelRatio(3.0)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.scale(size / 24, size / 24)
+        painter.setPen(QPen(QColor(color), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if name == "copy":
+            painter.drawRoundedRect(QRectF(8, 8, 12, 12), 2, 2)
+            painter.drawPolyline([QPointF(4.5, 15), QPointF(4, 14), QPointF(4, 4), QPointF(14, 4), QPointF(15, 4.5)])
+        elif name == "check":
+            painter.drawPolyline([QPointF(5, 12.5), QPointF(9.5, 17), QPointF(19, 7.5)])
+        else:  # close
+            painter.drawLine(QPointF(7, 7), QPointF(17, 17))
+            painter.drawLine(QPointF(17, 7), QPointF(7, 17))
+        painter.end()
+        return QIcon(pixmap)
+
+    def action_gradient(rect):
+        gradient = QLinearGradient(rect.topLeft(), rect.topRight())
+        gradient.setColorAt(0, QColor("#d9146f"))
+        gradient.setColorAt(1, QColor("#8a1470"))
+        return gradient
+
     def make_style(c):
         return """
             QMainWindow, QDialog, QWidget#Page, QScrollArea { background: %(bg)s; border: none; }
             QWidget { font-family: "Segoe UI", Arial, sans-serif; color: %(text)s; font-size: 14px; }
             QLabel { background: transparent; }
-            QLabel#AppName { font-size: 20px; font-weight: 700; }
+            QLabel#AppName { font-size: 21px; font-weight: 700; color: #ffffff; }
+            QLabel#HeroLabel { font-size: 15px; font-weight: 600; color: #ffdceb; }
+            QLabel#HeroTaka { font-size: 42px; font-weight: 700; color: #ffc53d; }
+            QLabel#HeroHint { font-size: 13px; color: #ffdceb; }
+            QLabel#HeroError { font-size: 13px; font-weight: 700; color: #ffe9b0; }
+            QPushButton#HeroButton { background: rgba(255, 255, 255, 46); color: #ffffff; border-radius: 20px; }
+            QPushButton#HeroButton:hover { background: rgba(255, 255, 255, 80); }
+            QPushButton#HeroButton:focus { border-color: #ffc53d; }
             QLabel#DialogTitle { font-size: 20px; font-weight: 700; }
             QLabel#Label { font-weight: 600; }
             QLabel#Muted { color: %(muted)s; font-size: 13px; }
             QLabel#Error { color: %(error)s; font-size: 13px; font-weight: 600; }
-            QFrame#Panel { background: %(panel)s; border-radius: 18px; }
+            QFrame#Panel { background: %(panel)s; border-radius: 22px; }
 
             QLineEdit, QComboBox {
                 background: %(field)s; border: 1px solid %(line)s; border-radius: 10px;
@@ -467,7 +517,12 @@ def run_gui_app(show=True):
                 selection-background-color: %(pink)s; selection-color: %(panel)s;
             }
             QLineEdit:focus, QComboBox:focus { border: 2px solid %(pink)s; padding: 0 11px; }
-            QLineEdit#Balance { font-size: 32px; font-weight: 600; min-height: 68px; max-height: 68px; border-radius: 14px; }
+            QLineEdit#Balance, QLineEdit#Balance:focus {
+                background: transparent; border: none; border-bottom: 2px solid rgba(255, 255, 255, 90); border-radius: 0;
+                color: #ffffff; font-size: 46px; font-weight: 700; padding: 0; min-height: 70px; max-height: 70px;
+                selection-background-color: #ffc53d; selection-color: #2b0f22;
+            }
+            QLineEdit#Balance:focus { border-bottom-color: #ffc53d; }
             QComboBox::drop-down { border: 0; width: 36px; }
             QComboBox::down-arrow { image: url("%(arrow)s"); width: 14px; height: 9px; }
             QComboBox QAbstractItemView {
@@ -475,34 +530,35 @@ def run_gui_app(show=True):
                 selection-background-color: %(tint)s; selection-color: %(pink)s;
             }
 
-            QFrame#Track { background: %(track)s; border-radius: 12px; }
             QPushButton {
                 border: 2px solid transparent; border-radius: 10px; min-height: 38px;
                 padding: 0 14px; font-weight: 600; background: transparent;
             }
             QPushButton:focus { border-color: %(pink)s; }
-            QPushButton#Segment { color: %(muted)s; }
-            QPushButton#Segment:hover { color: %(text)s; }
-            QPushButton#Segment:checked { background: %(panel)s; color: %(pink)s; }
+            QPushButton#Segment { min-height: 64px; max-height: 64px; }
             QPushButton#Quiet { background: %(quiet)s; }
             QPushButton#Quiet:hover { color: %(pink)s; }
             QPushButton#Primary { background: %(pink)s; color: %(panel)s; }
             QPushButton#Primary:hover { background: %(pink_hover)s; }
 
-            QFrame#Result { background: #3b1027; border-radius: 18px; }
-            QFrame#Result QLabel { color: #efcfdd; }
-            QFrame#Result QLabel#Value { color: #ffffff; font-size: 15px; font-weight: 600; }
-            QFrame#Result QLabel#Status { color: #efcfdd; font-size: 13px; }
-            QFrame#Result QLabel#Left { color: #ffffff; font-size: 17px; font-weight: 700; }
-            QFrame#Result QLabel#Left[state="zero"] { color: #7ce3ae; }
-            QFrame#Result QLabel#Left[state="some"] { color: #ffd08a; }
-            QFrame#Rule { background: #66304a; max-height: 1px; min-height: 1px; border: none; }
-            QPushButton#Copy { background: #ffffff; color: #ad0b53; min-height: 46px; font-size: 15px; }
-            QPushButton#Copy:hover { background: #fdeaf2; }
-            QPushButton#Copy:disabled { background: #55253c; color: #b98ca0; }
-            QPushButton#Copy:focus { border-color: #ff6fa8; }
-            QPushButton#Link { color: #ffffff; text-decoration: underline; font-weight: 400; padding: 0; }
-            QPushButton#Link:focus { border-color: #ffffff; }
+            QLabel#Value { font-size: 15px; font-weight: 600; }
+            QLabel#Total { font-size: 16px; font-weight: 700; }
+            QLabel#Caption { color: %(muted)s; font-size: 15px; }
+            QLabel#Unit { color: %(muted)s; font-size: 18px; font-weight: 600; padding-bottom: 13px; }
+            QLabel#Left { background: %(track)s; color: %(muted)s; }
+            QLabel#Left { border-radius: 14px; padding: 11px 14px; font-size: 14px; }
+            QLabel#Left[state="zero"] { background: %(mint)s; color: %(on_mint)s; }
+            QLabel#Left[state="some"] { background: %(amber)s; color: %(on_amber)s; }
+            QFrame#Rule { background: %(line)s; max-height: 1px; min-height: 1px; border: none; }
+            QPushButton#Copy {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #d9146f, stop:1 #8a1470);
+                color: #ffffff; min-height: 50px; font-size: 16px; font-weight: 700; border-radius: 16px;
+            }
+            QPushButton#Copy:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #c00f60, stop:1 #73105d); }
+            QPushButton#Copy:disabled { background: %(track)s; color: %(muted)s; }
+            QPushButton#Copy:focus { border-color: #ffc53d; }
+            QPushButton#Link { color: %(pink)s; }
+            QPushButton#Link:hover { color: %(pink_hover)s; text-decoration: underline; }
 
             QScrollBar:vertical { background: transparent; width: 10px; }
             QScrollBar::handle:vertical { background: %(line)s; border-radius: 5px; min-height: 30px; }
@@ -521,6 +577,190 @@ def run_gui_app(show=True):
         widget.setCursor(Qt.PointingHandCursor)
         widget.clicked.connect(on_click)
         return widget
+
+    class Hero(QFrame):
+        """The pink panel, engraved with fine wavy rings like a banknote."""
+
+        def __init__(self):
+            super().__init__()
+            self.side_by_side = True
+            self.engraving = None
+
+        def set_side_by_side(self, value):
+            if value != self.side_by_side:
+                self.side_by_side = value
+                self.engraving = None
+                self.update()
+
+        def resizeEvent(self, event):
+            self.engraving = None
+            super().resizeEvent(event)
+
+        def draw(self):
+            ratio = self.devicePixelRatioF()
+            picture = QPixmap(self.size() * ratio)
+            picture.setDevicePixelRatio(ratio)
+            picture.fill(Qt.transparent)
+            painter = QPainter(picture)
+            painter.setRenderHint(QPainter.Antialiasing)
+            width, height, corner = self.width(), self.height(), 34
+            shape = QPainterPath()
+            # Extend past the edges that touch the window, so only the inner corners are round.
+            if self.side_by_side:
+                shape.addRoundedRect(QRectF(-corner, 0, width + corner, height), corner, corner)
+                square = QPainterPath()
+                square.addRect(QRectF(0, 0, width - corner, height))
+                shape = shape.united(square)
+            else:
+                shape.addRoundedRect(QRectF(0, -corner, width, height + corner), corner, corner)
+            gradient = QLinearGradient(0, 0, width, height)
+            gradient.setColorAt(0, QColor("#db1b78"))
+            gradient.setColorAt(0.5, QColor("#a80f62"))
+            gradient.setColorAt(1, QColor("#4b0f63"))
+            painter.fillPath(shape, gradient)
+            painter.setClipPath(shape)
+            painter.setPen(QPen(QColor(255, 255, 255, 33), 0.8))
+            for ring in range(max(width, height) // 14 + 12):
+                line = QPolygonF()
+                for step in range(361):
+                    angle = math.radians(step)
+                    radius = 56 + ring * 14 + 13 * math.sin(12 * angle + ring * math.pi / 4)
+                    line.append(QPointF(width * 0.88 + radius * math.cos(angle), height * 0.3 + radius * math.sin(angle)))
+                painter.drawPolyline(line)
+            painter.end()
+            return picture
+
+        def paintEvent(self, event):
+            if self.engraving is None:
+                self.engraving = self.draw()
+            QPainter(self).drawPixmap(0, 0, self.engraving)
+
+    class Segment(QPushButton):
+        """One transfer method, with its fee written underneath."""
+
+        def __init__(self, title):
+            super().__init__(title)
+            self.fee = ""
+            self.setObjectName("Segment")
+            self.setCheckable(True)
+            self.setCursor(Qt.PointingHandCursor)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setMinimumWidth(130)
+
+        def set_fee(self, text):
+            self.fee = text
+            self.setAccessibleDescription(text)
+            self.update()
+
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+            chosen = self.isChecked()
+            painter.setPen(QPen(QColor(GOLD), 2) if self.hasFocus() else Qt.NoPen)
+            if chosen:
+                painter.setBrush(action_gradient(rect))
+            else:
+                painter.setBrush(QColor(theme["track"]) if self.underMouse() else Qt.NoBrush)
+            painter.drawRoundedRect(rect, 16, 16)
+            font = QFont(self.font())
+            font.setPixelSize(16)
+            font.setWeight(QFont.Bold)
+            painter.setFont(font)
+            painter.setPen(QColor("#ffffff" if chosen else theme["text"]))
+            painter.drawText(rect.adjusted(0, 11, 0, -rect.height() / 2 + 3), Qt.AlignCenter, self.text())
+            font.setPixelSize(13)
+            font.setWeight(QFont.Normal)
+            painter.setFont(font)
+            painter.setPen(QColor("#ffdceb" if chosen else theme["muted"]))
+            painter.drawText(rect.adjusted(0, rect.height() / 2 + 1, 0, -11), Qt.AlignCenter, self.fee)
+
+    class Receipt(QFrame):
+        """Paper with punched holes at the tear line and a torn zigzag edge."""
+
+        HOLE = 11
+        TOOTH = 8
+
+        def __init__(self):
+            super().__init__()
+            self.stub = None
+
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            width, height, seam = self.width(), self.height(), self.stub.y()
+            paper = QPainterPath()
+            paper.addRoundedRect(QRectF(0, 0, width, seam + 60), 24, 24)
+            stub = QPainterPath()
+            stub.moveTo(0, seam)
+            stub.lineTo(width, seam)
+            stub.lineTo(width, height - self.TOOTH)
+            teeth = max(1, round(width / 15))
+            step = width / teeth
+            for tooth in range(teeth - 1, -1, -1):
+                stub.lineTo((tooth + 0.5) * step, height)
+                stub.lineTo(tooth * step, height - self.TOOTH)
+            stub.closeSubpath()
+            holes = QPainterPath()
+            for x in (0, width):
+                holes.addEllipse(QPointF(x, seam), self.HOLE, self.HOLE)
+            above = QPainterPath()
+            above.addRect(QRectF(0, 0, width, seam))
+            painter.fillPath(paper.intersected(above).subtracted(holes), QColor(theme["panel"]))
+            painter.fillPath(stub.subtracted(holes), QColor(theme["stub"]))
+            pen = QPen(QColor(theme["line"]), 1.5)
+            pen.setDashPattern([4, 3.5])
+            painter.setPen(pen)
+            painter.drawLine(QPointF(self.HOLE + 8, seam), QPointF(width - self.HOLE - 8, seam))
+
+    class TrimBar(QWidget):
+        """The balance as one bar with the fee sliced off its end, like the coin in the icon."""
+
+        def __init__(self):
+            super().__init__()
+            self.share = None
+            self.setFixedHeight(16)
+
+        def set_share(self, share):
+            self.share = share
+            self.update()
+
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            width, height = self.width(), self.height()
+            ends = QPainterPath()
+            ends.addRoundedRect(QRectF(0, 0, width, height), height / 2, height / 2)
+            if self.share is None:
+                painter.fillPath(ends, QColor(theme["track"]))
+                return
+            # Real fees are about 1%, so the slice has a minimum width to stay visible.
+            slant, gap = height * 0.6, 4
+            cut = width - max(width * self.share, 24)
+
+            def piece(*points):
+                path = QPainterPath()
+                path.addPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+                path.closeSubpath()
+                return path.intersected(ends)
+
+            sent = piece((0, 0), (cut - gap, 0), (cut - gap - slant, height), (0, height))
+            fee = piece((cut, 0), (width, 0), (width, height), (cut - slant, height))
+            painter.fillPath(sent, QColor(theme["pink"]))
+            painter.fillPath(fee, QColor(GOLD))
+
+    class Dot(QWidget):
+        def __init__(self, color):
+            super().__init__()
+            self.color = color
+            self.setFixedSize(10, 10)
+
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.get(self.color, self.color)))
+            painter.drawEllipse(self.rect())
 
     class Profiles:
         """Fee profiles remembered between runs, one for NPSB and one per bank."""
@@ -569,6 +809,7 @@ def run_gui_app(show=True):
             self.amount_input = self.field(row, "Amount to send", amount)
             self.fee_input = self.field(row, "Fee bKash shows", "")
             page.addLayout(row)
+            page.addSpacing(8)
             self.learn_button = button("Work out the rate", "Quiet", self.learn)
             page.addWidget(self.learn_button)
             self.message = label("", "Muted", wrap=True)
@@ -657,15 +898,15 @@ def run_gui_app(show=True):
             self.accept()
 
     class MainWindow(QMainWindow):
-        WIDE = 760
+        WIDE = 780
 
         def __init__(self):
             super().__init__()
             self.profiles = Profiles()
             self.last_transfer = None
             self.setWindowTitle("TakaTrim")
-            self.setMinimumSize(360, 480)
-            self.resize(920, 500)
+            self.setMinimumSize(380, 480)
+            self.resize(960, 600)
 
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -674,20 +915,15 @@ def run_gui_app(show=True):
             content = QWidget()
             content.setObjectName("Page")
             scroll.setWidget(content)
-            page = QVBoxLayout(content)
-            page.setContentsMargins(24, 20, 24, 24)
-            page.setSpacing(18)
-
-            page.addLayout(self.build_header())
-            self.body = QBoxLayout(QBoxLayout.LeftToRight)
-            self.body.setSpacing(18)
-            self.body.addWidget(self.build_inputs(), 1)
+            self.body = QBoxLayout(QBoxLayout.LeftToRight, content)
+            self.body.setContentsMargins(0, 0, 0, 0)
+            self.body.setSpacing(0)
+            self.body.addWidget(self.build_hero(), 1)
             self.body.addWidget(self.build_result(), 1)
-            page.addLayout(self.body, 1)
 
             self.copy_timer = QTimer(self)
             self.copy_timer.setSingleShot(True)
-            self.copy_timer.timeout.connect(lambda: self.copy_button.setText("Copy amount"))
+            self.copy_timer.timeout.connect(self.reset_copy)
 
             store = self.profiles.store
             index = self.bank_input.findData(str(store.value("bank", DEFAULT_BANK)))
@@ -708,98 +944,133 @@ def run_gui_app(show=True):
             icon_path = resource_path("app_icon.ico")
             if os.path.exists(icon_path):
                 mark = QLabel()
-                mark.setPixmap(QIcon(icon_path).pixmap(36, 36))
+                mark.setPixmap(QIcon(icon_path).pixmap(QSize(42, 42), self.devicePixelRatioF()))
                 row.addWidget(mark)
             row.addWidget(label("TakaTrim", "AppName"))
             row.addStretch()
-            self.fees_button = button("Fee settings", "Quiet", self.open_fees)
+            self.fees_button = button("Fee settings", "HeroButton", self.open_fees)
             row.addWidget(self.fees_button)
             return row
 
-        def build_inputs(self):
-            panel = QFrame()
-            panel.setObjectName("Panel")
-            layout = QVBoxLayout(panel)
-            layout.setContentsMargins(24, 22, 24, 24)
-            layout.setSpacing(8)
+        def build_hero(self):
+            self.hero = Hero()
+            layout = QVBoxLayout(self.hero)
+            layout.setContentsMargins(30, 24, 30, 28)
+            layout.setSpacing(6)
+            layout.addLayout(self.build_header())
+            layout.addStretch(1)
+            layout.addSpacing(22)
 
-            caption = label("bKash balance (Tk)")
+            caption = label("Your bKash balance", "HeroLabel")
+            layout.addWidget(caption)
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            row.addWidget(label("৳", "HeroTaka"))
             self.balance_input = QLineEdit()
             self.balance_input.setObjectName("Balance")
             self.balance_input.setPlaceholderText("0.00")
-            self.balance_input.setClearButtonEnabled(True)
+            self.clear_action = self.balance_input.addAction(glyph("close", "#ffffff"), QLineEdit.TrailingPosition)
+            self.clear_action.setToolTip("Clear balance")
+            self.clear_action.triggered.connect(self.balance_input.clear)
             caption.setBuddy(self.balance_input)
-            layout.addWidget(caption)
-            layout.addWidget(self.balance_input)
-            self.error_label = label("", "Error", wrap=True)
+            row.addWidget(self.balance_input, 1)
+            layout.addLayout(row)
+            self.error_label = label("", "HeroHint", wrap=True)
+            self.error_label.setMinimumHeight(24)
             layout.addWidget(self.error_label)
+            layout.addSpacing(18)
+            layout.addWidget(self.build_methods())
+            layout.addStretch(2)
+            return self.hero
 
-            layout.addSpacing(8)
-            layout.addWidget(label("Send with"))
-            track = QFrame()
-            track.setObjectName("Track")
-            segments = QHBoxLayout(track)
-            segments.setContentsMargins(4, 4, 4, 4)
+        def build_methods(self):
+            panel = QFrame()
+            panel.setObjectName("Panel")
+            layout = QVBoxLayout(panel)
+            layout.setContentsMargins(6, 6, 6, 6)
+            layout.setSpacing(0)
+            segments = QHBoxLayout()
             segments.setSpacing(4)
             self.method_group = QButtonGroup(self)
-            self.npsb_button = QPushButton("NPSB")
-            self.bank_button = QPushButton("Bank Transfer")
+            self.npsb_button = Segment("NPSB")
+            self.bank_button = Segment("Bank Transfer")
             for segment in (self.npsb_button, self.bank_button):
-                segment.setObjectName("Segment")
-                segment.setCheckable(True)
-                segment.setCursor(Qt.PointingHandCursor)
-                segment.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 self.method_group.addButton(segment)
                 segments.addWidget(segment)
-            layout.addWidget(track)
+            layout.addLayout(segments)
 
-            layout.addSpacing(8)
-            self.bank_label = label("Your bank")
+            self.bank_box = QWidget()
+            bank_layout = QVBoxLayout(self.bank_box)
+            bank_layout.setContentsMargins(10, 10, 10, 10)
+            bank_layout.setSpacing(6)
+            bank_label = label("Your bank")
             self.bank_input = QComboBox()
             self.bank_input.setCursor(Qt.PointingHandCursor)
             for key, name, _rate in BANKS:
                 self.bank_input.addItem(name, key)
             self.bank_input.setMaxVisibleItems(len(BANKS))
             self.bank_input.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            self.bank_label.setBuddy(self.bank_input)
-            layout.addWidget(self.bank_label)
-            layout.addWidget(self.bank_input)
-            self.rate_label = label("", "Muted", wrap=True)
-            layout.addWidget(self.rate_label)
-            layout.addStretch()
+            bank_label.setBuddy(self.bank_input)
+            bank_layout.addWidget(bank_label)
+            bank_layout.addWidget(self.bank_input)
+            layout.addWidget(self.bank_box)
             return panel
 
         def build_result(self):
-            panel = QFrame()
-            panel.setObjectName("Result")
-            layout = QVBoxLayout(panel)
-            layout.setContentsMargins(24, 22, 24, 16)
-            layout.setSpacing(8)
+            holder = QWidget()
+            outer = QVBoxLayout(holder)
+            outer.setContentsMargins(28, 24, 28, 24)
+            receipt = Receipt()
+            sheet = QVBoxLayout(receipt)
+            sheet.setContentsMargins(0, 0, 0, 0)
+            sheet.setSpacing(0)
 
-            layout.addWidget(label("Send this amount"))
+            top = QWidget()
+            layout = QVBoxLayout(top)
+            layout.setContentsMargins(26, 22, 26, 24)
+            layout.setSpacing(6)
+            layout.addWidget(label("Send exactly", "Caption"))
+            amount_row = QHBoxLayout()
+            amount_row.setSpacing(8)
             self.amount_label = QLabel()
             self.amount_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.amount_label.setMinimumHeight(66)
-            layout.addWidget(self.amount_label)
+            amount_row.addWidget(self.amount_label)
+            amount_row.addWidget(label("Tk", "Unit"), 0, Qt.AlignBottom)
+            amount_row.addStretch()
+            layout.addLayout(amount_row)
             self.copy_button = button("Copy amount", "Copy", self.copy_amount)
+            self.copy_button.setIconSize(QSize(20, 20))
             layout.addWidget(self.copy_button)
+            sheet.addWidget(top)
 
-            layout.addSpacing(10)
-            self.fee_label = self.add_row(layout, "bKash fee")
-            self.total_label = self.add_row(layout, "Total taken")
+            receipt.stub = QWidget()
+            layout = QVBoxLayout(receipt.stub)
+            layout.setContentsMargins(26, 22, 26, 20)
+            layout.setSpacing(10)
+            self.trim_bar = TrimBar()
+            layout.addWidget(self.trim_bar)
+            self.sent_label = self.add_row(layout, "You send", dot="pink")
+            self.fee_label = self.add_row(layout, "bKash fee", dot=GOLD)
             rule = QFrame()
             rule.setObjectName("Rule")
             layout.addWidget(rule)
-            self.left_label = self.add_row(layout, "Left in bKash", "Left")
-            self.status_label = label("", "Status", wrap=True)
-            layout.addWidget(self.status_label)
-            layout.addStretch()
-            layout.addWidget(button("bKash shows a different fee?", "Link", self.open_fees), 0, Qt.AlignLeft)
-            return panel
+            self.total_label = self.add_row(layout, "Total taken", name="Total")
+            self.left_label = label("", "Left", wrap=True)
+            layout.addWidget(self.left_label)
+            layout.addWidget(button("bKash shows a different fee?", "Link", self.open_fees), 0, Qt.AlignHCenter)
+            sheet.addWidget(receipt.stub)
+            outer.addStretch()
+            outer.addWidget(receipt)
+            outer.addStretch()
+            return holder
 
-        def add_row(self, layout, caption, name="Value"):
+        def add_row(self, layout, caption, name="Value", dot=None):
             row = QHBoxLayout()
-            row.addWidget(QLabel(caption))
+            row.setSpacing(10)
+            if dot:
+                row.addWidget(Dot(dot))
+            row.addWidget(label(caption, "Caption"))
             row.addStretch()
             value = label("", name)
             row.addWidget(value)
@@ -810,6 +1081,7 @@ def run_gui_app(show=True):
             super().resizeEvent(event)
             wide = self.width() >= self.WIDE
             self.body.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+            self.hero.set_side_by_side(wide)
 
         def method(self):
             return METHOD_BANK if self.bank_button.isChecked() else METHOD_NPSB
@@ -819,8 +1091,7 @@ def run_gui_app(show=True):
 
         def on_choice(self, *_):
             is_bank = self.method() == METHOD_BANK
-            self.bank_label.setVisible(is_bank)
-            self.bank_input.setVisible(is_bank)
+            self.bank_box.setVisible(is_bank)
             self.profiles.store.setValue("method", self.method())
             self.profiles.store.setValue("bank", self.bank_input.currentData())
             self.recalculate()
@@ -836,13 +1107,10 @@ def run_gui_app(show=True):
         def recalculate(self, *_):
             """Runs on every change, so an old amount can never stay on screen."""
             method, profile = self.method(), self.profiles.get(self.profile_key())
-            if method == METHOD_NPSB:
-                rate_text = f"Fee: {profile['rate']} Tk per 1,000 Tk"
-            else:
-                rate_text = f"Fee: {profile['rate']}%"
-                if to_decimal(profile["min_fee"]) > 0:
-                    rate_text += f", at least {profile['min_fee']} Tk"
-            self.rate_label.setText(rate_text)
+            npsb, bank = self.profiles.get(METHOD_NPSB), self.profiles.get(self.bank_input.currentData())
+            self.npsb_button.set_fee(f"{npsb['rate']} Tk per 1,000")
+            has_minimum = to_decimal(bank["min_fee"]) > 0
+            self.bank_button.set_fee(f"{bank['rate']}%" + (f", min {bank['min_fee']} Tk" if has_minimum else " fee"))
 
             result, error = None, ""
             if self.balance_input.text().strip():
@@ -859,38 +1127,47 @@ def run_gui_app(show=True):
                         result, error = None, "This balance is too small to cover the fee."
                 except CalculatorError as exc:
                     error = str(exc)
-            self.error_label.setText(error)
-            self.error_label.setVisible(bool(error))
+            self.clear_action.setVisible(bool(self.balance_input.text()))
+            self.error_label.setText(error or ("" if self.balance_input.text() else "Type the balance bKash shows you"))
+            self.error_label.setObjectName("HeroError" if error else "HeroHint")
+            self.error_label.style().unpolish(self.error_label)
+            self.error_label.style().polish(self.error_label)
             self.show_result(result)
 
         def show_result(self, result):
+            self.result = result
             self.copy_timer.stop()
-            self.copy_button.setText("Copy amount")
             self.copy_button.setEnabled(result is not None)
+            self.reset_copy()
             self.last_transfer = f"{result['transfer']:.2f}" if result else None
 
             amount = f"{result['transfer']:,.2f}" if result else "0.00"
-            size = 48 if len(amount) <= 9 else 36
-            color = "#ffffff" if result else "#b98ca0"
+            size = 50 if len(amount) <= 9 else 36
+            color = theme["pink"] if result else theme["muted"]
             self.amount_label.setText(amount)
-            self.amount_label.setStyleSheet(f"font-size: {size}px; font-weight: 700; color: {color};")
+            self.amount_label.setStyleSheet(f"font-size: {size}px; font-weight: 800; color: {color};")
+            self.trim_bar.set_share(float(result["fee"] / result["total"]) if result else None)
 
             def tk(name):
                 return f"{result[name]:,.2f} Tk" if result else "–"
 
+            self.sent_label.setText(tk("transfer"))
             self.fee_label.setText(tk("fee"))
             self.total_label.setText(tk("total"))
-            self.left_label.setText(tk("remaining"))
-            if not result:
-                state, status = "", "Type your balance to see the amount."
-            elif result["exact"]:
-                state, status = "zero", "Your balance goes to zero."
-            else:
-                state, status = "some", "No amount reaches exactly zero here. This is the closest."
-            self.status_label.setText(status)
+            state, note = "none", "<span style='font-size: 16px'>Your leftover will show here</span>"
+            if result:
+                state = "zero" if result["exact"] else "some"
+                note = f"<b style='font-size: 16px'>{tk('remaining')} left in bKash</b>"
+                if not result["exact"]:
+                    note += "<br>No amount reaches exactly zero. This is the closest."
+            self.left_label.setText(note)
             self.left_label.setProperty("state", state)
             self.left_label.style().unpolish(self.left_label)
             self.left_label.style().polish(self.left_label)
+
+        def reset_copy(self):
+            self.copy_button.setText("Copy amount")
+            self.copy_button.setIcon(glyph("copy", "#ffffff" if self.copy_button.isEnabled() else theme["muted"]))
 
         def copy_amount(self):
             if not self.last_transfer:
@@ -899,6 +1176,8 @@ def run_gui_app(show=True):
             clipboard.setText(self.last_transfer)
             copied = clipboard.text() == self.last_transfer
             self.copy_button.setText(f"Copied {self.last_transfer}" if copied else "Copy failed, try again")
+            if copied:
+                self.copy_button.setIcon(glyph("check", "#ffffff"))
             self.copy_timer.start(1500)
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -908,6 +1187,12 @@ def run_gui_app(show=True):
         colors = DARK if is_dark(scheme) else LIGHT
         app.setPalette(make_palette(colors))
         app.setStyleSheet(make_style(colors))
+        theme.update(colors)
+        for widget in app.topLevelWidgets():
+            if isinstance(widget, MainWindow):  # these colours are painted or set by hand
+                widget.show_result(widget.result)
+                for child in widget.findChildren(QWidget):
+                    child.update()
 
     apply_theme()
     try:

@@ -1,5 +1,5 @@
-# Builds the Android debug APK, runs the calculator unit tests, and copies the APK
-# to TakaTrim.apk in the main folder.
+# Builds the optimized Android APK, runs the calculator unit tests, and copies the APK
+# to TakaTrim.apk in the main folder. It is a release build because debug builds lag badly.
 # Uses the JDK + Android SDK installed under %LOCALAPPDATA%\Programs\TakaTrimBuildTools
 # (or JAVA_HOME / ANDROID_HOME if you already have them, e.g. from Android Studio).
 $ErrorActionPreference = "Stop"
@@ -26,11 +26,11 @@ if (-not (Test-Path "TakaTrimMobile\local.properties")) {
 
 Push-Location TakaTrimMobile
 try {
-    .\gradlew.bat --no-daemon testDebugUnitTest assembleDebug
+    .\gradlew.bat --no-daemon testDebugUnitTest assembleRelease
     if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
 }
 
-Copy-Item "TakaTrimMobile\app\build\outputs\apk\debug\app-debug.apk" ".\TakaTrim.apk" -Force
+Copy-Item "TakaTrimMobile\app\build\outputs\apk\release\app-release.apk" ".\TakaTrim.apk" -Force
 Get-Item .\TakaTrim.apk | Select-Object FullName, Length, LastWriteTime

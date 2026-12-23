@@ -2,6 +2,6 @@
     <style name="Theme.TakaTrimMobile" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
-        <item name="android:windowBackground">#F7F3F5</item>
+        <item name="android:windowBackground">#F9EFF4</item>
     </style>
 </resources>

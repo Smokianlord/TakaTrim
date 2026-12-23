@@ -53,7 +53,7 @@ py bkash_zero_balance_desktop_app.py --test
 
 ## Android app
 
-**TakaTrim.apk** in the main folder is a ready-to-install debug build. Copy it to your phone and open it (allow "Install unknown apps" for your file manager or browser when asked).
+**TakaTrim.apk** in the main folder is a ready-to-install, optimized build. Copy it to your phone and open it (allow "Install unknown apps" for your file manager or browser when asked).
 
 Rebuild it (also runs the calculator unit tests):
 
